@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mandelbulb Timeline</title>
+<title>Fractal Timeline</title>
 <style>
   :root{--bg:#07080d;--fg:#d8dcf0;--mut:#7c82a0;--acc:#7fd1ff;--pan:#10131d}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;overflow:hidden}
-  canvas#view{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+  canvas#view{position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none;cursor:grab}
   #ui{position:absolute;left:0;right:0;bottom:0;padding:10px 16px 14px;background:linear-gradient(transparent,#07080dee 30%)}
   #row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
   button,select{background:var(--pan);color:var(--fg);border:1px solid #2a3042;border-radius:6px;padding:6px 10px;font:inherit}
   button:hover{border-color:var(--acc)}
+  button.rec{border-color:#c44;color:#ffb0b0} button.rec.on{background:#5a1a1a}
   label{color:var(--mut);display:flex;gap:6px;align-items:center}
   #tl{position:relative;height:38px}
   #tl input{position:absolute;inset:0;width:100%;margin:0;opacity:0;cursor:pointer;z-index:2}
@@ -19,74 +20,113 @@
   .key{position:absolute;top:8px;width:2px;height:18px;background:var(--mut)}
   .key span{position:absolute;top:22px;left:-30px;width:62px;text-align:center;font-size:11px;color:var(--mut)}
   #head{position:absolute;top:6px;width:4px;height:22px;background:var(--acc);border-radius:2px;margin-left:-2px;box-shadow:0 0 8px var(--acc)}
-  #title{position:absolute;top:12px;left:16px;color:var(--mut);pointer-events:none}
+  #title{position:absolute;top:12px;left:16px;color:var(--mut);pointer-events:none;text-shadow:0 0 6px #000}
   #title b{color:var(--fg);font-size:18px}
   .tag{position:absolute;color:var(--mut);font-size:12px;text-align:center;pointer-events:none;transform:translateX(-50%)}
   #err{position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:24px;text-align:center}
+  #status{color:var(--acc)}
+  #dl{color:var(--acc)}
+  body.rec #ui{opacity:.0;pointer-events:none} body.rec #title{display:none}
+  body.rec #prog{display:block}
+  #prog{display:none;position:absolute;left:0;bottom:0;height:4px;background:#e55;width:0}
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
+<div id="prog"></div>
 <div id="err">WebGL is not available in this browser.</div>
-<div id="title"><b>Mandelbulb timeline</b><br><span id="sub">power <span id="pw"></span> · drag to rotate · wheel to zoom</span></div>
+<div id="title"><b id="ttl">Mandelbulb timeline</b><br><span><span id="plab">power</span> <span id="pw"></span> · drag to rotate · wheel to zoom</span></div>
 <div id="tags"></div>
 <div id="ui">
   <div id="row">
     <button id="play">Pause</button>
-    <label>Layout
-      <select id="layout"><option value="line">Time line</option><option value="single">Single moment</option></select></label>
+    <label>Fractal <select id="frac"><option value="0">Mandelbulb</option><option value="1">Mandelbox</option><option value="2">Julia bulb</option></select></label>
+    <label>View
+      <select id="layout">
+        <option value="line">Time line (tiles)</option>
+        <option value="single">Single moment</option>
+        <option value="stack">Time stack (ghost trails)</option>
+        <option value="fly">Fly-through</option>
+      </select></label>
     <label>Slices <input id="slices" type="range" min="2" max="6" value="4"></label>
     <label>Span <input id="span" type="range" min="0.02" max="0.6" step="0.01" value="0.3"></label>
     <label>Quality <input id="qual" type="range" min="0.3" max="1" step="0.05" value="0.6"></label>
     <label><input id="spin" type="checkbox" checked> auto-rotate</label>
+  </div>
+  <div id="row">
+    <button id="rec" class="rec">● Record video</button>
+    <label>Length <select id="dur"><option value="5">5 s</option><option value="15">15 s</option><option value="30" selected>30 s loop</option><option value="60">60 s</option></select></label>
+    <label>Size <select id="res"><option value="640x360">360p</option><option value="1280x720" selected>720p</option><option value="1920x1080">1080p</option></select></label>
+    <label>FPS <select id="fps"><option>24</option><option selected>30</option><option>60</option></select></label>
+    <span id="status"></span> <a id="dl" style="display:none"></a>
   </div>
   <div id="tl"><div id="bar"></div><div id="head"></div><input id="scrub" type="range" min="0" max="1" step="0.0005" value="0"></div>
 </div>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
+const TAU=Math.PI*2;
 const cv = $('view');
-const gl = cv.getContext('webgl', {antialias:false, preserveDrawingBuffer:true});
+const gl = cv.getContext('webgl', {alpha:false, antialias:false, preserveDrawingBuffer:true});
 if (!gl) { $('err').style.display='flex'; throw new Error('no webgl'); }
 
-// ---------- Keyframes: the bulb's power over time ----------
-const KEYS = [
-  {p:2,  hue:0.58}, {p:4, hue:0.05}, {p:8, hue:0.85},
-  {p:12, hue:0.33}, {p:6, hue:0.12}, {p:2, hue:0.58},
+// ---------- Keyframes: the bulb's power over time (loops seamlessly) ----------
+const SETS = [
+  [{p:2,hue:.58},{p:4,hue:.05},{p:8,hue:.85},{p:12,hue:.33},{p:6,hue:.12},{p:2,hue:.58}],     // Mandelbulb: power
+  [{p:2,hue:.55},{p:2.8,hue:.1},{p:-1.7,hue:.8},{p:3.2,hue:.35},{p:-2.3,hue:.95},{p:2,hue:.55}], // Mandelbox: scale
+  [{p:8,hue:.6},{p:5,hue:.15},{p:7,hue:.9},{p:9,hue:.4},{p:6,hue:.05},{p:8,hue:.6}],          // Julia bulb: power (c orbits too)
 ];
+const NAMES=['Mandelbulb','Mandelbox','Julia bulb'], PL=['power','scale','power'];
+// per-fractal camera/scale info: orbit distance, far plane, fly start radius, size factor, fallback surface radius
+const TI=[{dist:4.3,far:9,R0:4.5,sc:1,fb:1.2},{dist:18,far:55,R0:24,sc:4,fb:3},{dist:3.6,far:8,R0:4,sc:1,fb:1.1}];
+const ftype=()=>+$('frac').value, keys=()=>SETS[ftype()];
 function stateAt(t){
-  const n=KEYS.length-1, x=(((t%1)+1)%1)*n, i=Math.floor(x), f=x-i, u=f*f*(3-2*f);
-  const A=KEYS[i], B=KEYS[i+1];
-  return {p:A.p+(B.p-A.p)*u, hue:A.hue+(B.hue-A.hue)*u};
+  const K=keys(), n=K.length-1, tt=((t%1)+1)%1, x=tt*n, i=Math.floor(x), f=x-i, u=f*f*(3-2*f);
+  const A=K[i], B=K[i+1], a=TAU*tt;
+  return {p:A.p+(B.p-A.p)*u, hue:A.hue+(B.hue-A.hue)*u, c:[.45*Math.cos(a),.4*Math.sin(2*a),.4*Math.sin(a)]};
 }
 
 // ---------- Shaders ----------
 const VS = `attribute vec2 a; void main(){ gl_Position=vec4(a,0.,1.); }`;
 const FS = `precision highp float;
-uniform vec2 uRes, uOff; uniform float uPow, uHue, uYaw, uPitch, uDist;
+uniform vec2 uRes, uOff; uniform float uPow, uHue, uIter, uSteps, uType, uFar, uAlpha, uSolid; uniform vec3 uC; uniform vec3 uCam, uTgt;
 vec3 pal(float t){ return 0.5+0.5*cos(6.2831*(t+vec3(0.,.33,.67))); }
 float de(vec3 pos, out float trap){
   vec3 z=pos; float dr=1., r=0.; trap=1e9;
-  for(int i=0;i<9;i++){
+  if(uType>.5 && uType<1.5){                       // Mandelbox
+    for(int i=0;i<14;i++){
+      if(float(i)>=uIter) break;
+      z=clamp(z,-1.,1.)*2.-z;
+      float r2=dot(z,z);
+      if(r2<.25){ z*=4.; dr*=4.; } else if(r2<1.){ z/=r2; dr/=r2; }
+      z=uPow*z+pos; dr=dr*abs(uPow)+1.;
+      trap=min(trap,dot(z,z)); if(dot(z,z)>1e4) break;
+    }
+    return length(z)/abs(dr);
+  }
+  vec3 off = uType>1.5 ? uC : pos;                  // Julia bulb adds a constant instead of the start point
+  for(int i=0;i<14;i++){
+    if(float(i)>=uIter) break;
     r=length(z); if(r>2.) break;
     float th=acos(z.z/r), ph=atan(z.y,z.x);
     dr=pow(r,uPow-1.)*uPow*dr+1.;
     float zr=pow(r,uPow); th*=uPow; ph*=uPow;
-    z=zr*vec3(sin(th)*cos(ph),sin(th)*sin(ph),cos(th))+pos;
+    z=zr*vec3(sin(th)*cos(ph),sin(th)*sin(ph),cos(th))+off;
     trap=min(trap,dot(z,z));
   }
   return .5*log(r)*r/dr;
 }
 void main(){
   vec2 uv=(gl_FragCoord.xy-uOff-.5*uRes)/min(uRes.x,uRes.y);
-  vec3 ro=uDist*vec3(cos(uPitch)*sin(uYaw),sin(uPitch),cos(uPitch)*cos(uYaw));
-  vec3 fw=normalize(-ro), rt=normalize(cross(fw,vec3(0,1,0))), up=cross(rt,fw);
+  vec3 ro=uCam;
+  vec3 fw=normalize(uTgt-ro), rt=normalize(cross(fw,vec3(0,1,0))), up=cross(rt,fw);
   vec3 rd=normalize(fw*1.6+rt*uv.x+up*uv.y);
-  float t=0., trap=0., d=0.; bool hit=false; int steps=0;
-  for(int i=0;i<90;i++){
-    d=de(ro+rd*t,trap); steps=i;
+  float t=0., trap=0., d=0.; bool hit=false; float steps=0.;
+  for(int i=0;i<140;i++){
+    if(float(i)>=uSteps) break;
+    d=de(ro+rd*t,trap); steps=float(i);
     if(d<.0006*t){hit=true;break;}
-    t+=d; if(t>6.) break;
+    t+=d*(uType>.5&&uType<1.5?.7:1.); if(t>uFar) break;
   }
   vec3 col=vec3(.0015,.002,.004);
   if(hit){
@@ -95,12 +135,12 @@ void main(){
                           de(p+vec3(0,e,0),tr)-de(p-vec3(0,e,0),tr),
                           de(p+vec3(0,0,e),tr)-de(p-vec3(0,0,e),tr)));
     vec3 l=normalize(vec3(.6,.8,.5));
-    float dif=clamp(dot(n,l),0.,1.), ao=1.-float(steps)/90.*1.4;
+    float dif=clamp(dot(n,l),0.,1.), ao=1.-steps/uSteps*1.4;
     float rim=pow(1.-clamp(dot(n,-rd),0.,1.),3.);
     vec3 base=pal(uHue+.25*sqrt(trap));
     col=base*(.15+.95*dif)*clamp(ao,0.,1.)+rim*.25*pal(uHue+.5);
   }
-  gl_FragColor=vec4(pow(col,vec3(.45)),1.);
+  gl_FragColor=vec4(pow(col,vec3(.45)),hit?uAlpha:uSolid);
 }`;
 function sh(type, src){ const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
   if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
@@ -110,13 +150,54 @@ gl.useProgram(prog);
 const vb=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,vb);
 gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
 const loc=gl.getAttribLocation(prog,'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
-const U={}; for (const n of ['uRes','uOff','uPow','uHue','uYaw','uPitch','uDist']) U[n]=gl.getUniformLocation(prog,n);
+const U={}; for (const n of ['uRes','uOff','uPow','uHue','uIter','uSteps','uCam','uTgt','uType','uFar','uAlpha','uSolid','uC']) U[n]=gl.getUniformLocation(prog,n);
+
+// ---------- CPU distance estimator (same math as the shader) for the fly-through camera ----------
+function deCPU(x,y,z,st,type){
+  const pw=st.p; let zx=x,zy=y,zz=z,dr=1,r=0;
+  if(type===1){
+    for(let i=0;i<12;i++){
+      zx=Math.max(-1,Math.min(1,zx))*2-zx; zy=Math.max(-1,Math.min(1,zy))*2-zy; zz=Math.max(-1,Math.min(1,zz))*2-zz;
+      const r2=zx*zx+zy*zy+zz*zz;
+      if(r2<.25){zx*=4;zy*=4;zz*=4;dr*=4;} else if(r2<1){zx/=r2;zy/=r2;zz/=r2;dr/=r2;}
+      zx=pw*zx+x; zy=pw*zy+y; zz=pw*zz+z; dr=dr*Math.abs(pw)+1;
+      if(zx*zx+zy*zy+zz*zz>1e4) break;
+    }
+    return Math.hypot(zx,zy,zz)/Math.abs(dr);
+  }
+  const ox=type===2?st.c[0]:x, oy=type===2?st.c[1]:y, oz=type===2?st.c[2]:z;
+  for(let i=0;i<12;i++){
+    r=Math.hypot(zx,zy,zz); if(r>2) break;
+    const th=Math.acos(zz/r)*pw, ph=Math.atan2(zy,zx)*pw;
+    dr=Math.pow(r,pw-1)*pw*dr+1; const zr=Math.pow(r,pw);
+    zx=zr*Math.sin(th)*Math.cos(ph)+ox; zy=zr*Math.sin(th)*Math.sin(ph)+oy; zz=zr*Math.cos(th)+oz;
+  }
+  return .5*Math.log(r)*r/dr;
+}
+const dirAt=t=>{ const yaw=0.7+TAU*t, pit=0.65*Math.sin(TAU*2*t);
+  return [Math.cos(pit)*Math.sin(yaw), Math.sin(pit), Math.cos(pit)*Math.cos(yaw)]; };
+// Camera orbits on a wandering direction, sphere-traces inward to find the surface, then hovers
+// above it by a clearance that breathes: dive in close, pull back, three times per loop.
+function flyPose(t){
+  const st=stateAt(t), ty=ftype(), ti=TI[ty], d=dirAt(t);
+  let r=ti.R0;
+  for(let i=0;i<110;i++){ const dd=deCPU(d[0]*r,d[1]*r,d[2]*r,st,ty)*(ty===1?.7:1); if(dd<0.002*ti.sc) break; r-=dd; if(r<0.3*ti.sc){ r=ti.fb; break; } }
+  const c=0.5+0.5*Math.cos(TAU*3*t), clr=(0.035+1.7*c*c*c)*ti.sc;
+  const rc=r+clr, a=dirAt(t+0.025);
+  return {cam:[d[0]*rc,d[1]*rc,d[2]*rc], tgt:[a[0]*r*.55,a[1]*r*.55,a[2]*r*.55]};
+}
 
 // ---------- UI ----------
-let T=0, playing=true, yaw=0.7, pitch=0.35, zoom=1, drag=null, W=0, H=0;
+let T=0, playing=true, yaw=0.7, pitch=0.35, zoom=1, drag=null, W=0, H=0, rec=null;
 const tl=$('tl');
-KEYS.forEach((k,i)=>{ const d=document.createElement('div'); d.className='key';
-  d.style.left=(i/(KEYS.length-1)*100)+'%'; d.innerHTML='<span>p='+k.p+'</span>'; tl.appendChild(d); });
+function buildMarks(){
+  tl.querySelectorAll('.key').forEach(n=>n.remove());
+  const K=keys(), sym=ftype()===1?'s=':'p=';
+  K.forEach((k,i)=>{ const d=document.createElement('div'); d.className='key';
+    d.style.left=(i/(K.length-1)*100)+'%'; d.innerHTML='<span>'+sym+k.p+'</span>'; tl.appendChild(d); });
+  $('ttl').textContent=NAMES[ftype()]+' timeline'; $('plab').textContent=PL[ftype()];
+}
+$('frac').onchange=buildMarks; buildMarks();
 $('play').onclick=()=>{ playing=!playing; $('play').textContent=playing?'Pause':'Play'; };
 $('scrub').oninput=e=>{ T=+e.target.value; };
 $('scrub').onpointerdown=()=>{ playing=false; $('play').textContent='Play'; };
@@ -126,44 +207,108 @@ cv.onpointermove=e=>{ if(!drag) return; yaw-=(e.clientX-drag[0])*0.008; pitch=Ma
 cv.onwheel=e=>{ e.preventDefault(); zoom=Math.max(0.5,Math.min(3,zoom*Math.exp(-e.deltaY*0.001))); };
 
 function resize(){
+  if(rec){ // fixed export size, letterboxed on screen
+    const [rw,rh]=rec.size, k=Math.min(innerWidth/rw, innerHeight/rh);
+    if(cv.width!==rw||cv.height!==rh){ cv.width=rw; cv.height=rh; }
+    cv.style.width=rw*k+'px'; cv.style.height=rh*k+'px';
+    cv.style.left=(innerWidth-rw*k)/2+'px'; cv.style.top=(innerHeight-rh*k)/2+'px';
+    W=rw*k; H=rh*k; return;
+  }
   const q=+$('qual').value, dpr=Math.min(devicePixelRatio||1,2)*q;
+  cv.style.width='100%'; cv.style.height='100%'; cv.style.left='0'; cv.style.top='0';
   W=cv.clientWidth; H=cv.clientHeight;
   const w=Math.max(1,Math.round(W*dpr)), h=Math.max(1,Math.round(H*dpr));
   if(cv.width!==w||cv.height!==h){ cv.width=w; cv.height=h; }
 }
 addEventListener('resize',resize);
 
+// ---------- Video recording: steps T deterministically, one frame per render ----------
+function startRec(){
+  if(rec) return;
+  if(!window.MediaRecorder){ $('status').textContent='MediaRecorder not supported in this browser'; return; }
+  const [rw,rh]=$('res').value.split('x').map(Number), fps=+$('fps').value, dur=+$('dur').value;
+  const stream=cv.captureStream(0), track=stream.getVideoTracks()[0];
+  const mime=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+  const mr=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:rw>=1920?16e6:rw>=1280?8e6:3e6});
+  const chunks=[]; mr.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  mr.onstop=()=>{
+    const blob=new Blob(chunks,{type:'video/webm'}); window.lastVideo=blob;
+    const a=$('dl'); a.href=URL.createObjectURL(blob); a.download='mandelbulb-flythrough.webm';
+    a.textContent='Download video ('+(blob.size/1048576).toFixed(1)+' MB)'; a.style.display='inline'; a.click();
+    $('status').textContent='Done.'; };
+  rec={size:[rw,rh],fps,total:Math.round(dur*fps),i:0,track,mr,saved:{playing,T,yaw}};
+  playing=false; document.body.classList.add('rec'); $('rec').classList.add('on');
+  $('dl').style.display='none'; mr.start();
+}
+function finishRec(){
+  const r=rec; rec=null; r.mr.stop();
+  document.body.classList.remove('rec'); $('rec').classList.remove('on'); $('prog').style.width='0';
+  playing=r.saved.playing; T=r.saved.T; yaw=r.saved.yaw; $('play').textContent=playing?'Pause':'Play';
+}
+$('rec').onclick=()=>rec?finishRec():startRec();
+
 // ---------- Render ----------
 let last=performance.now(), tags=[];
+function setScene(s, cam, tgt, iter, steps, alpha=1, solid=1){
+  const ty=ftype();
+  gl.uniform1f(U.uPow,s.p); gl.uniform1f(U.uHue,s.hue); gl.uniform1f(U.uIter,iter); gl.uniform1f(U.uSteps,steps);
+  gl.uniform1f(U.uType,ty); gl.uniform1f(U.uFar,TI[ty].far); gl.uniform3f(U.uC,...s.c);
+  gl.uniform1f(U.uAlpha,alpha); gl.uniform1f(U.uSolid,solid);
+  gl.uniform3f(U.uCam,...cam); gl.uniform3f(U.uTgt,...tgt);
+}
 function frame(now){
-  const dt=Math.min(now-last,100); last=now;
-  if(playing) T=(T+dt*0.00002*1.0)%1;
-  if($('spin').checked) yaw+=dt*0.0003;
+  const t0=performance.now(), dt=Math.min(now-last,100); last=now;
+  if(rec){ T=rec.i/rec.total; yaw=0.7+TAU*T; }
+  else { if(playing) T=(T+dt*0.00002)%1; if($('spin').checked) yaw+=dt*0.0003; }
   resize();
   $('scrub').value=T; $('head').style.left=(T*100)+'%';
   $('pw').textContent=stateAt(T).p.toFixed(2);
 
-  const single=$('layout').value==='single', ns=single?1:+$('slices').value, span=+$('span').value;
-  gl.disable(gl.SCISSOR_TEST); gl.clearColor(.03,.035,.055,1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST);
-  const sx=cv.width/W, sy=cv.height/H, availH=H-110;          // leave room for the controls
-  const tile=Math.max(80,Math.min(availH, (W-24)/ns));
-  const x0=(W-tile*ns)/2, y0=(H-110-tile)/2+90;
-  // tags (DOM labels) are rebuilt only when their count changes
-  while(tags.length<ns){ const d=document.createElement('div'); d.className='tag'; $('tags').appendChild(d); tags.push(d); }
-  tags.forEach((d,i)=>d.style.display=i<ns?'block':'none');
-  for(let k=0;k<ns;k++){
-    // leftmost tile = oldest moment, rightmost = "now"
-    const age=ns>1?(ns-1-k)/(ns-1):0, t=T-age*span, s=stateAt(t);
-    const px=(x0+k*tile)*sx, py=(H-(y0+tile))*sy;   // GL origin is bottom-left
-    gl.viewport(px,py,tile*sx,tile*sy); gl.scissor(px+3,py+3,tile*sx-6,tile*sy-6);
-    gl.uniform2f(U.uRes,tile*sx,tile*sy); gl.uniform2f(U.uOff,px,py);
-    gl.uniform1f(U.uPow,s.p); gl.uniform1f(U.uHue,s.hue);
-    gl.uniform1f(U.uYaw,yaw); gl.uniform1f(U.uPitch,pitch); gl.uniform1f(U.uDist,4.3/zoom);
+  const mode=$('layout').value, fly=mode==='fly', stack=mode==='stack', ty=ftype(), ti=TI[ty];
+  const single=mode==='single', span=+$('span').value;
+  const ns=(single||fly)?1:stack?Math.max(3,+$('slices').value):+$('slices').value;
+  gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST); gl.clearColor(.0015,.002,.004,1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST);
+  const sx=cv.width/W, sy=cv.height/H, iterN=ty===1?12:9;
+  tags.forEach(d=>d.style.display='none');
+  const full=()=>{ gl.viewport(0,0,cv.width,cv.height); gl.scissor(0,0,cv.width,cv.height);
+    gl.uniform2f(U.uRes,cv.width,cv.height); gl.uniform2f(U.uOff,0,0); };
+  const orbit=()=>[Math.cos(pitch)*Math.sin(yaw),Math.sin(pitch),Math.cos(pitch)*Math.cos(yaw)].map(v=>v*ti.dist/zoom);
+  if(fly){
+    const fp=flyPose(T); full();
+    setScene(stateAt(T), fp.cam, fp.tgt, 13, 130);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
-    const d=tags[k]; d.style.left=(x0+(k+.5)*tile)+'px'; d.style.top=(y0+tile-6)+'px';
-    d.textContent=(ns>1&&age>0?'t − '+(age*span).toFixed(2):'now')+'  ·  p='+s.p.toFixed(1);
+  } else if(stack){
+    // one frame, many moments: older moments are additive ghosts (hue-shifted by time), "now" is solid on top
+    const cam=orbit(); full(); gl.enable(gl.BLEND);
+    for(let k=0;k<ns;k++){
+      const last_=k===ns-1, age=(ns-1-k)/(ns-1), s=stateAt(T-age*span);
+      gl.blendFunc(gl.SRC_ALPHA, last_?gl.ONE_MINUS_SRC_ALPHA:gl.ONE);
+      setScene(s,cam,[0,0,0],last_?iterN:Math.min(iterN,8),last_?100:60,last_?1:0.12+0.45*(1-age)*(1-age),0);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    }
+    gl.disable(gl.BLEND);
+  } else {
+    const pad=rec?0:180, availH=H-pad, tile=Math.max(80,Math.min(availH,(W-24)/ns));
+    const x0=(W-tile*ns)/2, y0=rec?(H-tile)/2:(H-pad-tile)/2+20;
+    while(tags.length<ns){ const d=document.createElement('div'); d.className='tag'; $('tags').appendChild(d); tags.push(d); }
+    const cam=orbit();
+    for(let k=0;k<ns;k++){
+      const age=ns>1?(ns-1-k)/(ns-1):0, s=stateAt(T-age*span);   // left = oldest, right = now
+      const px=(x0+k*tile)*sx, py=(H-(y0+tile))*sy;
+      gl.viewport(px,py,tile*sx,tile*sy); gl.scissor(px+3,py+3,tile*sx-6,tile*sy-6);
+      gl.uniform2f(U.uRes,tile*sx,tile*sy); gl.uniform2f(U.uOff,px,py);
+      setScene(s,cam,[0,0,0],iterN,90);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      const d=tags[k]; d.style.display=rec?'none':'block'; d.style.left=(x0+(k+.5)*tile)+'px'; d.style.top=(y0+tile-6)+'px';
+      d.textContent=(ns>1&&age>0?'t − '+(age*span).toFixed(2):'now')+'  ·  '+(ty===1?'s=':'p=')+s.p.toFixed(1);
+    }
   }
-  requestAnimationFrame(frame);
+  if(rec){
+    gl.finish(); rec.track.requestFrame(); rec.i++;
+    $('prog').style.width=(rec.i/rec.total*100)+'%'; $('status').textContent='Recording '+rec.i+'/'+rec.total;
+    if(rec.i>=rec.total){ finishRec(); requestAnimationFrame(frame); return; }
+    setTimeout(()=>frame(performance.now()), Math.max(0,1000/rec.fps-(performance.now()-t0)));
+  } else requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 </script>
