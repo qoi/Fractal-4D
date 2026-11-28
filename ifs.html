@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fractal 4D Timeline</title>
+<style>
+  :root{--bg:#07080d;--fg:#d8dcf0;--mut:#7c82a0;--acc:#7fd1ff;--pan:#10131d}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;overflow:hidden}
+  canvas#view{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+  #ui{position:absolute;left:0;right:0;bottom:0;padding:10px 16px 14px;background:linear-gradient(transparent,#07080dee 30%)}
+  #row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+  button,select{background:var(--pan);color:var(--fg);border:1px solid #2a3042;border-radius:6px;padding:6px 10px;font:inherit}
+  button:hover{border-color:var(--acc)}
+  label{color:var(--mut);display:flex;gap:6px;align-items:center}
+  #tl{position:relative;height:34px}
+  #tl input{position:absolute;inset:0;width:100%;margin:0;opacity:0;cursor:pointer;z-index:2}
+  #bar{position:absolute;left:0;right:0;top:15px;height:4px;background:#222840;border-radius:2px}
+  .key{position:absolute;top:8px;width:2px;height:18px;background:var(--mut)}
+  .key span{position:absolute;top:22px;left:-30px;width:62px;text-align:center;font-size:11px;color:var(--mut);white-space:nowrap}
+  #head{position:absolute;top:6px;width:4px;height:22px;background:var(--acc);border-radius:2px;margin-left:-2px;box-shadow:0 0 8px var(--acc)}
+  #title{position:absolute;top:12px;left:16px;color:var(--mut)}
+  #title b{color:var(--fg);font-size:18px}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="title"><b id="name"></b><br><span id="sub">drag to rotate · wheel to zoom</span></div>
+<div id="ui">
+  <div id="row">
+    <button id="play">Pause</button>
+    <label>Layout
+      <select id="layout">
+        <option value="line">Time line (slices along axis)</option>
+        <option value="spiral">Time spiral</option>
+        <option value="single">Single moment</option>
+      </select></label>
+    <label>Slices <input id="slices" type="range" min="2" max="14" value="8"></label>
+    <label>Span <input id="span" type="range" min="0.02" max="0.5" step="0.01" value="0.25"></label>
+    <label>Density <input id="dens" type="range" min="1000" max="12000" step="500" value="5000"></label>
+  </div>
+  <div id="tl"><div id="bar"></div><div id="head"></div><input id="scrub" type="range" min="0" max="1" step="0.0005" value="0"></div>
+</div>
+<script>
+"use strict";
+// ---------- Keyframes: each is an IFS (vertex set + contraction ratio) ----------
+const V = a => a.map(v => v.slice());
+const tetra = [[1,1,1],[1,-1,-1],[-1,1,-1],[-1,-1,1]];
+const cube  = []; for (const x of [-1,1]) for (const y of [-1,1]) for (const z of [-1,1]) cube.push([x,y,z]);
+const octa  = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+const mengerV = cube.concat(
+  [[0,-1,-1],[0,1,-1],[0,-1,1],[0,1,1],[-1,0,-1],[1,0,-1],[-1,0,1],[1,0,1],[-1,-1,0],[1,-1,0],[-1,1,0],[1,1,0]]);
+const phi=(1+Math.sqrt(5))/2;
+const ico = [];
+for (const a of [-1,1]) for (const b of [-phi,phi]) { ico.push([0,a,b],[a,b,0],[b,0,a]); }
+const KEYS = [
+  {name:"Sierpinski tetrahedron", v:tetra, s:0.5},
+  {name:"Octahedral dust",        v:octa,  s:0.5},
+  {name:"Cantor cube dust",       v:cube,  s:0.36},
+  {name:"Menger sponge",          v:mengerV, s:1/3},
+  {name:"Icosahedral snowflake",  v:ico,   s:0.4},
+  {name:"Sierpinski tetrahedron", v:tetra, s:0.5},   // loop
+];
+const NV = 20; // vertices per IFS after padding (index i -> v[i % n])
+const pad = v => Array.from({length:NV},(_,i)=>{ const p=v[i%v.length]; const m=Math.hypot(...p)||1; return p.map(c=>c/m); });
+KEYS.forEach(k => k.P = pad(k.v));
+
+function ifsAt(t){ // t in [0,1) loops over the keyframes, smooth blend
+  const n = KEYS.length-1, x = ((t%1)+1)%1*n, i = Math.floor(x), f = x-i;
+  const u = f*f*(3-2*f), A=KEYS[i], B=KEYS[i+1];
+  const P = A.P.map((p,j)=>p.map((c,k)=>c+(B.P[j][k]-c)*u));
+  return {P, s:A.s+(B.s-A.s)*u, name: u<0.5?A.name:B.name};
+}
+
+// ---------- Deterministic chaos-game index stream (same stream every frame => smooth morphs) ----------
+const MAXN = 12000; let seed = 12345;
+const rnd = () => (seed = (seed*1664525+1013904223)>>>0) / 4294967296;
+const IDX = new Uint8Array(MAXN+20); for (let i=0;i<IDX.length;i++) IDX[i]=Math.floor(rnd()*NV);
+
+function points(t, n, out){ // writes xyz + hue into out (Float32Array, 4 per pt)
+  const {P,s} = ifsAt(t); let x=0,y=0,z=0;
+  for (let i=0;i<n+16;i++){
+    const j=IDX[i], p=P[j];
+    x=p[0]+s*(x-p[0]); y=p[1]+s*(y-p[1]); z=p[2]+s*(z-p[2]);
+    if (i>=16){ const o=(i-16)*4; out[o]=x; out[o+1]=y; out[o+2]=z; out[o+3]=j/NV; }
+  }
+}
+
+// ---------- State / UI ----------
+const cv = document.getElementById('view'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+let T = 0, playing = true, yaw = 0.6, pitch = 0.35, zoom = 1, W, H, dpr;
+const buf = new Float32Array(MAXN*4);
+function resize(){ dpr=Math.min(devicePixelRatio||1,2); W=cv.clientWidth; H=cv.clientHeight; cv.width=W*dpr; cv.height=H*dpr; }
+addEventListener('resize', resize); resize();
+
+const tl = $('tl');
+KEYS.slice(0,-1).forEach((k,i)=>{ const d=document.createElement('div'); d.className='key';
+  d.style.left=(i/(KEYS.length-1)*100)+'%'; d.innerHTML='<span>'+k.name.split(' ')[0]+'</span>'; tl.appendChild(d); });
+$('play').onclick = () => { playing=!playing; $('play').textContent = playing?'Pause':'Play'; };
+$('scrub').oninput = e => { T = +e.target.value; };
+$('scrub').onpointerdown = () => { playing=false; $('play').textContent='Play'; };
+
+let drag=null;
+cv.onpointerdown = e => { drag=[e.clientX,e.clientY]; cv.setPointerCapture(e.pointerId); cv.style.cursor='grabbing'; };
+cv.onpointerup = () => { drag=null; cv.style.cursor='grab'; };
+cv.onpointermove = e => { if(!drag) return; yaw+=(e.clientX-drag[0])*0.007; pitch=Math.max(-1.5,Math.min(1.5,pitch+(e.clientY-drag[1])*0.007)); drag=[e.clientX,e.clientY]; };
+cv.onwheel = e => { e.preventDefault(); zoom=Math.max(0.3,Math.min(4,zoom*Math.exp(-e.deltaY*0.001))); };
+
+// ---------- Render ----------
+function frame(now){
+  if (playing) T = (T + 0.0006) % 1;
+  $('scrub').value = T; $('head').style.left = (T*100)+'%';
+  $('name').textContent = ifsAt(T).name;
+
+  const layout=$('layout').value, ns = layout==='single'?1:+$('slices').value,
+        span=+$('span').value, n=+$('dens').value;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.globalCompositeOperation='source-over'; ctx.fillStyle='rgba(7,8,13,1)'; ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation='lighter';
+
+  const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
+  const scale = Math.min(W,H)*0.12*zoom, f=4;
+  const gap = 2.4; // spacing between slices in world units
+  const m = Math.max(1, ns-1);
+  for (let k=ns-1;k>=0;k--){               // k=0 is "now"; larger k = further into the past
+    const age = ns>1 ? k/m : 0;
+    const t = T - age*span;                // earlier snapshots on the timeline
+    points(t, n, buf);
+    // slice placement along the time axis (x) or on a helix
+    let ox, oy=0, oz=0;
+    const pos = ns>1 ? (0.5-age)*(ns-1)*gap : 0;
+    if (layout==='spiral'){ const a=age*Math.PI*1.6*2; ox=Math.cos(a)*2.4; oz=Math.sin(a)*2.4; oy=(0.5-age)*(ns-1)*0.55; }
+    else { ox=pos; }
+    const alpha = layout==='single' ? 0.5 : 0.18 + 0.55*(1-age);
+    const sz = 1.2;
+    const paths = Array.from({length:NV},()=>new Path2D());
+    for (let i=0;i<n;i++){
+      const o=i*4; let x=buf[o]+ox, y=buf[o+1]+oy, z=buf[o+2]+oz;
+      const x1=x*cy+z*sy, z1=-x*sy+z*cy, y1=y*cp-z1*sp, z2=y*sp+z1*cp;
+      const q=f/(f+z2*0.35+3.2);
+      const px=W/2+x1*scale*q*1.6, py=H/2-y1*scale*q*1.6;
+      if (px<0||py<0||px>W||py>H) continue;
+      paths[Math.round(buf[o+3]*NV)].rect(px, py, sz, sz);
+    }
+    for (let j=0;j<NV;j++){
+      const hue = 200 + j/NV*140 - age*60;
+      ctx.fillStyle = 'hsla('+hue.toFixed(0)+',85%,'+(55+20*(1-age)).toFixed(0)+'%,'+alpha.toFixed(2)+')';
+      ctx.fill(paths[j]);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
