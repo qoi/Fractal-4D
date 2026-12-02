@@ -11,6 +11,6 @@ kernel void render_band(constant Params& Pc [[buffer(0)]],
   for(int j=0;j<n;j++) for(int i=0;i<n;i++)
     sum+=shade(P,(float)gid.x+((float)i+.5f)/(float)n,(float)py+((float)j+.5f)/(float)n);
   sum/=(float)(n*n);
-  sum=clamp(sum,0.f,1.f)*255.f+.5f;
+  sum=clamp(sum,S3(0.f),S3(1.f))*255.f+.5f;
   out[py*P.width+(int)gid.x]=uchar4((uchar)sum.x,(uchar)sum.y,(uchar)sum.z,255);
 }
