@@ -1,5 +1,6 @@
 // Fractal-4D offline renderer: Mandelbulb / Mandelbox / Julia bulb along a time line,
 // rendered by the Metal GPU and CPU cores together, encoded to video through ffmpeg.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -115,7 +116,7 @@ static void cpuRender(const Params& P,uint8_t* out){
   for(int y=0;y<P.height;y++) for(int x=0;x<P.width;x++){
     float3 sum=F3(0,0,0);
     for(int j=0;j<n;j++) for(int i=0;i<n;i++) sum+=shade(P,x+(i+.5f)/n,y+(j+.5f)/n);
-    sum/=(float)(n*n); sum=clamp(sum,0.f,1.f)*255.f+.5f;
+    sum/=(float)(n*n); sum=clamp(sum,S3(0.f),S3(1.f))*255.f+.5f;
     uint8_t* o=out+((size_t)y*P.width+x)*4; o[0]=(uint8_t)sum.x; o[1]=(uint8_t)sum.y; o[2]=(uint8_t)sum.z; o[3]=255;
   }
 }

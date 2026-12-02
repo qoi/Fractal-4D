@@ -21,26 +21,26 @@
   #define F2(a,b) ((float2){(a),(b)})
   #define F3(a,b,c) ((float3){(a),(b),(c)})
   #define F4(a,b,c,d) ((float4){(a),(b),(c),(d)})
+  // The float maths comes from the standard library. macOS's libc++ already declares sin(float) etc.
+  // in the global namespace, so defining our own there fails to compile; a using-declaration works
+  // with both libc++ (macOS) and libstdc++ (Linux).
+  using std::sin; using std::cos; using std::pow; using std::log; using std::sqrt;
+  using std::acos; using std::atan2; using std::fabs;
   FN float clamp(float x,float a,float b){ return x<a?a:(x>b?b:x); }
-  FN float3 clamp(float3 x,float a,float b){ return F3(clamp(x.x,a,b),clamp(x.y,a,b),clamp(x.z,a,b)); }
   FN float min(float a,float b){ return a<b?a:b; }
   FN float max(float a,float b){ return a>b?a:b; }
-  FN float sin(float x){ return std::sin(x); }
-  FN float cos(float x){ return std::cos(x); }
-  FN float pow(float x,float y){ return std::pow(x,y); }
-  FN float log(float x){ return std::log(x); }
-  FN float sqrt(float x){ return std::sqrt(x); }
-  FN float acos(float x){ return std::acos(x); }
-  FN float atan2(float y,float x){ return std::atan2(y,x); }
-  FN float fabs(float x){ return std::fabs(x); }
+  // Vector forms take vector arguments only, as Metal's built-ins do, so shared code that mixes
+  // vectors and scalars fails here on the CPU build instead of only in the Metal compiler.
+  FN float3 clamp(float3 x,float3 a,float3 b){ return F3(clamp(x.x,a.x,b.x),clamp(x.y,a.y,b.y),clamp(x.z,a.z,b.z)); }
   FN float3 cos(float3 v){ return F3(cos(v.x),cos(v.y),cos(v.z)); }
-  FN float3 pow(float3 v,float e){ return F3(pow(v.x,e),pow(v.y,e),pow(v.z,e)); }
+  FN float3 pow(float3 v,float3 e){ return F3(pow(v.x,e.x),pow(v.y,e.y),pow(v.z,e.z)); }
   FN float dot(float3 a,float3 b){ float3 m=a*b; return m.x+m.y+m.z; }
   FN float length(float3 a){ return sqrt(dot(a,a)); }
   FN float3 normalize(float3 a){ return a/length(a); }
   FN float3 cross(float3 a,float3 b){ return F3(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x); }
 #endif
 
+#define S3(x) F3((x),(x),(x))   // splat a scalar to a float3
 #define MAXS 8
 // All 4-byte scalars so the host and Metal agree on the layout without padding surprises.
 struct Params {
@@ -60,7 +60,7 @@ FN float2 de(float3 pos, float type, float pw, float3 cc, float iters){
   if(type>.5f && type<1.5f){                       // Mandelbox, pw = scale
     for(int i=0;i<14;i++){
       if((float)i>=iters) break;
-      z=clamp(z,-1.f,1.f)*2.f-z;
+      z=clamp(z,S3(-1.f),S3(1.f))*2.f-z;
       float r2=dot(z,z);
       if(r2<.25f){ z*=4.f; dr*=4.f; } else if(r2<1.f){ z/=r2; dr/=r2; }
       z=pw*z+pos; dr=dr*fabs(pw)+1.f;
@@ -104,7 +104,7 @@ FN float4 trace(float3 ro, float3 tgt, float2 uv, float type, float pw, float hu
   float rim=pow(1.f-clamp(dot(n,-rd),0.f,1.f),3.f);
   float3 base=pal(hue+.25f*sqrt(trap));
   float3 col=base*(.15f+.95f*dif)*clamp(ao,0.f,1.f)+rim*.25f*pal(hue+.5f);
-  col=pow(clamp(col,0.f,1e3f),.45f);
+  col=pow(clamp(col,S3(0.f),S3(1e3f)),S3(.45f));
   return F4(col.x,col.y,col.z,1.f);
 }
 
@@ -112,7 +112,7 @@ FN float4 trace(float3 ro, float3 tgt, float2 uv, float type, float pw, float hu
 FN float3 shade(PREF P, float fx, float fy){
   float W=(float)P.width, H=(float)P.height;
   float gx=fx, gy=H-fy;                              // GL-style, y up
-  float3 bg=F3(.0015f,.002f,.004f), bgg=pow(bg,.45f);
+  float3 bg=F3(.0015f,.002f,.004f), bgg=pow(bg,S3(.45f));
   float3 ro=F3(P.camx,P.camy,P.camz), tg=F3(P.tgtx,P.tgty,P.tgtz);
   int ns=P.ns;
   if(P.view==0 || P.view==3){
@@ -147,6 +147,6 @@ FN float3 shade(PREF P, float fx, float fy){
       acc = newest ? c : acc+c*alpha;
     }
   }
-  return clamp(acc,0.f,1.f);
+  return clamp(acc,S3(0.f),S3(1.f));
 }
 #endif
